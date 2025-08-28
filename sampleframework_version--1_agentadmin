@@ -1,0 +1,110 @@
+! pip install -q langchain langchain_openai langgraph pandas
+
+import pandas as pd
+from typing import Dict, List, TypedDict, Annotated, Sequence
+from langchain_core.messages import HumanMessage
+from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph, END
+from langgraph.graph.message import add_messages
+import io
+from google.colab import files
+import os
+from getpass import getpass
+
+# Upload and load data
+uploaded = files.upload()
+filename = next(iter(uploaded))
+df = pd.read_csv(io.BytesIO(uploaded[filename]))
+
+# Calculate utilization
+df['Utilization'] = df['Billed FTE'] / df['Total FTE']
+
+# Set up API key
+# openai_api_key = getpass("Enter your OpenAI API key: ")
+os.environ["OPENAI_API_KEY"] = 'api key'
+
+class AgentState(TypedDict):
+    messages: Annotated[Sequence[HumanMessage], add_messages]
+    query: str
+    data: pd.DataFrame
+    results: str
+    insights: str
+    report: str
+
+llm = ChatOpenAI(model="gpt-4o", temperature=0)
+
+def planner(state: AgentState):
+    plan_prompt = f"User question: {state['query']}. Data columns: {list(state['data'].columns)}. Create a step-by-step analysis plan."
+    response = llm.invoke(plan_prompt)
+    return {"messages": [HumanMessage(content=f"Plan: {response.content}")]}
+
+def engineer(state: AgentState):
+    return {"data": state['data']}
+
+def executor(state: AgentState):
+    exec_prompt = f"Question: {state['query']}. Plan: {[msg.content for msg in state['messages'] if 'Plan:' in msg.content][0]}. Data sample: {state['data'].head(2).to_string()}. Perform analysis and return numerical results."
+    response = llm.invoke(exec_prompt)
+    return {"results": response.content}
+
+def scientist(state: AgentState):
+    science_prompt = f"Question: {state['query']}. Results: {state['results']}. Provide 2-3 meaningful insights."
+    response = llm.invoke(science_prompt)
+    return {"insights": response.content}
+
+def reporter(state: AgentState):
+    report_prompt = f"Question: {state['query']}. Results: {state['results']}. Insights: {state['insights']}. Create a clear professional answer."
+    response = llm.invoke(report_prompt)
+    return {"report": response.content}
+
+# Build workflow
+builder = StateGraph(AgentState)
+builder.add_node("planner", planner)
+builder.add_node("engineer", engineer)
+builder.add_node("executor", executor)
+builder.add_node("scientist", scientist)
+builder.add_node("reporter", reporter)
+builder.set_entry_point("planner")
+builder.add_edge("planner", "engineer")
+builder.add_edge("engineer", "executor")
+builder.add_edge("executor", "scientist")
+builder.add_edge("scientist", "reporter")
+builder.add_edge("reporter", END)
+graph = builder.compile()
+
+print("System ready! Ask questions about employee utilization data.")
+
+while True:
+    print("\n" + "="*50)
+    question = input("Enter your question (or 'quit' to exit): ").strip()
+
+    if question.lower() == 'quit':
+        break
+
+    if not question:
+        print("Please enter a question.")
+        continue
+
+    print(f"\nAnalyzing: '{question}'")
+    print("Processing...")
+
+    try:
+        initial_state = {
+            "messages": [],
+            "query": question,
+            "data": df,
+            "results": "",
+            "insights": "",
+            "report": ""
+        }
+
+        final_state = graph.invoke(initial_state)
+
+        print("\n" + "="*60)
+        print("FINAL REPORT")
+        print("="*60)
+        print(final_state['report'])
+        print("="*60)
+
+    except Exception as e:
+        print(f"Error: {e}")
+        print("Please try a different question or check your API key.")
